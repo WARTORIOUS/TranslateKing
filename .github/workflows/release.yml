@@ -1,0 +1,157 @@
+name: Build & Attach Linux/macOS Releases
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach builds to (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Linux x64 (Executable + ZIP + tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system packages for Tkinter & X11 hotkeys
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-tk \
+            libx11-6 \
+            libxcb1 \
+            zip
+
+      - name: Install Python dependencies + PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Pre-fetch RapidOCR PP-OCRv6 multilingual ONNX models
+        run: |
+          python -c "import sys; sys.path.insert(0, 'src'); from ocr_engine import OfflineOCR; OfflineOCR('auto')._get_engine(); print('OCR_MODELS_READY')"
+
+      - name: Generate app icons & build with PyInstaller
+        run: |
+          python -c "import sys; sys.path.insert(0, 'src'); from app_icon import generate_icons; generate_icons('src/assets')"
+          python -m PyInstaller --clean --noconfirm packaging/translateking.spec
+
+      - name: Copy legal notices & launcher
+        run: |
+          cp LICENSE packaging/LICENSE.LGPLv3 THIRD_PARTY_NOTICES.md README.md launch_translateking.sh dist/TranslateKing/
+          chmod +x dist/TranslateKing/TranslateKing dist/TranslateKing/launch_translateking.sh
+
+      - name: Verify ZERO NVIDIA binaries & privacy hygiene
+        run: python packaging/verify_bundle_clean.py dist/TranslateKing
+
+      - name: Smoke-test Linux executable (--self-test)
+        run: ./dist/TranslateKing/TranslateKing --self-test
+
+      - name: Package tar.gz and zip archives
+        id: pkg
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          mkdir -p out
+          tar -C dist -czf "out/TranslateKing-${TAG}-linux-x64.tar.gz" TranslateKing
+          (cd dist && zip -qr "../out/TranslateKing-${TAG}-linux-x64.zip" TranslateKing)
+          ls -lh out/
+
+      - name: Upload Linux archives to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.pkg.outputs.tag }}"
+          gh release upload "$TAG" \
+            "out/TranslateKing-${TAG}-linux-x64.tar.gz" \
+            "out/TranslateKing-${TAG}-linux-x64.zip" \
+            --clobber
+
+  build-macos:
+    name: macOS Apple Silicon (TranslateKing.app + ZIP)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies + PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Pre-fetch RapidOCR PP-OCRv6 multilingual ONNX models
+        run: |
+          python -c "import sys; sys.path.insert(0, 'src'); from ocr_engine import OfflineOCR; OfflineOCR('auto')._get_engine(); print('OCR_MODELS_READY')"
+
+      - name: Generate app icons & build TranslateKing.app
+        run: |
+          python -c "import sys; sys.path.insert(0, 'src'); from app_icon import generate_icons; generate_icons('src/assets')"
+          python -m PyInstaller --clean --noconfirm packaging/translateking.spec
+
+      - name: Copy legal notices & macOS README
+        run: |
+          cp LICENSE packaging/LICENSE.LGPLv3 THIRD_PARTY_NOTICES.md README.md dist/TranslateKing/
+          cp LICENSE packaging/LICENSE.LGPLv3 THIRD_PARTY_NOTICES.md README.md dist/TranslateKing.app/Contents/Resources/
+          chmod +x dist/TranslateKing/TranslateKing
+          cat <<'TXT' > dist/README-macOS.txt
+          TranslateKing for macOS (Apple Silicon)
+          =======================================
+
+          First launch on an unsigned app:
+          1. Drag TranslateKing.app into your Applications folder (or run it right here).
+          2. Right-click (or Control-click) TranslateKing.app and choose "Open".
+          3. Click "Open" in the macOS prompt. (You only need to do this once.)
+
+          Permissions:
+          - Screen Recording: needed for the "Copy from screen" snip overlay.
+          - Accessibility (optional): needed for global keyboard shortcuts.
+
+          Offline packs download on demand into ~/Library/Application Support/TranslateKing.
+          For Local AI Mode, install Ollama from https://ollama.com/download.
+          TXT
+
+      - name: Verify ZERO NVIDIA binaries & privacy hygiene
+        run: |
+          python packaging/verify_bundle_clean.py dist/TranslateKing
+          python packaging/verify_bundle_clean.py dist/TranslateKing.app
+
+      - name: Smoke-test macOS executable (--self-test)
+        run: ./dist/TranslateKing/TranslateKing --self-test
+
+      - name: Package macOS ZIP archive
+        id: pkg
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          mkdir -p out
+          cp LICENSE packaging/LICENSE.LGPLv3 THIRD_PARTY_NOTICES.md README.md dist/
+          (cd dist && zip -qry "../out/TranslateKing-${TAG}-macos-arm64.zip" TranslateKing.app README-macOS.txt LICENSE LICENSE.LGPLv3 THIRD_PARTY_NOTICES.md README.md)
+          ls -lh out/
+
+      - name: Upload macOS archive to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.pkg.outputs.tag }}"
+          gh release upload "$TAG" \
+            "out/TranslateKing-${TAG}-macos-arm64.zip" \
+            --clobber

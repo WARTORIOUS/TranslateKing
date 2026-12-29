@@ -1,0 +1,20 @@
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local downloaded models & user settings (never committed)
+models/
+data/
+
+# Build & packaging outputs
+build/
+dist/
+packaging/out/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
